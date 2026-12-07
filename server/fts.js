@@ -3,6 +3,10 @@ import { compactText, estimateReadingMinutes } from "./html.js";
 const CJK = /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u;
 const LATIN = /^[A-Za-z0-9]+(?:['’][A-Za-z0-9]+)*/;
 
+// bm25 weights follow the posts_fts column order: title, summary, tags, category, body.
+// A hit in the title or tags should outrank a passing mention in the body.
+export const SEARCH_RANK_SQL = "bm25(posts_fts, 10.0, 4.0, 6.0, 3.0, 1.0)";
+
 export function ensureFts(database) {
   database.exec(`
     CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(

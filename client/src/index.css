@@ -1093,6 +1093,11 @@ iframe.is-app-frame {
   margin: 0 0 18px;
 }
 
+.search-count {
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
 .feed-toolbar .chips {
   margin: 0;
   flex: 1 1 auto;

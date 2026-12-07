@@ -17,7 +17,7 @@ export default function Category() {
   const { siteName, categories } = useConfig();
   const { has, toggle } = useFavorites();
   const [sort, setSort] = useFeedSort();
-  const loadPage = useCallback((page) => api.category(slug, { sort, page }), [slug, sort]);
+  const loadPage = useCallback((pageInfo) => api.category(slug, { sort, ...pageInfo }), [slug, sort]);
   const { posts, loading, loadingMore, error, hasMore, loadMore, meta } = usePagedList(loadPage, [slug, sort]);
 
   const category = meta?.category;

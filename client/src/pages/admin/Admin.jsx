@@ -228,6 +228,22 @@ export default function Admin() {
     setMode("list");
   };
 
+  const onReindex = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const data = await api.reindexSearch();
+      const message = `搜索索引已重建，共 ${data.indexed} 篇已发布文章。`;
+      setNotice(message);
+      showToast(message);
+    } catch (err) {
+      setError(err.message || "重建索引失败");
+      showToast(err.message || "重建索引失败", "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const buildFormData = (intent, current = form) => {
     const data = new FormData();
     data.set("title", current.title.trim());
@@ -516,6 +532,15 @@ export default function Admin() {
                     if (message) showToast(message, "error");
                   }}
                 />
+                <section className="topic-admin">
+                  <div className="topic-admin-head">
+                    <h2>搜索索引</h2>
+                  </div>
+                  <p className="field-help">
+                    发布、下架和删除时会自动更新索引。若读者搜索结果和实际文章对不上，可以手动重建一次。
+                  </p>
+                  <button className="btn ghost" type="button" disabled={busy} onClick={onReindex}>重建搜索索引</button>
+                </section>
                 {posts.length === 0 ? (
                   <div className="empty">
                     <div className="empty-mark">新</div>
@@ -564,6 +589,9 @@ export default function Admin() {
                               {post.isGame ? <span className="badge dirty">游戏</span> : null}
                               {post.category ? <span className="tag cat">{post.category.name}</span> : null}
                               <span>{formatDateTime(post.createdAt)}</span>
+                              {post.editedAt && post.editedAt !== post.createdAt ? (
+                                <span>修改于 {formatDateTime(post.editedAt)}</span>
+                              ) : null}
                               {(post.tags || []).length ? ` · ${post.tags.join("、")}` : ""}
                             </div>
                             {confirmId === post.id ? (

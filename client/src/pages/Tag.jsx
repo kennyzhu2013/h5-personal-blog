@@ -17,7 +17,7 @@ export default function Tag() {
   const { siteName } = useConfig();
   const { has, toggle } = useFavorites();
   const [sort, setSort] = useFeedSort();
-  const loadPage = useCallback((page) => api.tag(tag, { sort, page }), [tag, sort]);
+  const loadPage = useCallback((pageInfo) => api.tag(tag, { sort, ...pageInfo }), [tag, sort]);
   const { posts, loading, loadingMore, error, hasMore, loadMore } = usePagedList(loadPage, [tag, sort], { enabled: Boolean(tag) });
 
   useEffect(() => {

@@ -5,6 +5,9 @@ import EmptyState from "../components/EmptyState.jsx";
 import ThemeToggle from "../components/ThemeToggle.jsx";
 import { useFavorites } from "../hooks/useFavorites.js";
 
+// Must not exceed the server's per-request slug limit in GET /api/posts?slugs=.
+const FAVORITES_BATCH = 100;
+
 export default function Favorites() {
   const { slugs, has, toggle } = useFavorites();
   const [posts, setPosts] = useState(null);
@@ -15,10 +18,14 @@ export default function Favorites() {
       setPosts([]);
       return undefined;
     }
-    api.posts({ slugs })
-      .then((data) => {
+    const batches = [];
+    for (let i = 0; i < slugs.length; i += FAVORITES_BATCH) {
+      batches.push(slugs.slice(i, i + FAVORITES_BATCH));
+    }
+    Promise.all(batches.map((batch) => api.posts({ slugs: batch })))
+      .then((results) => {
         if (cancelled) return;
-        const map = new Map((data.posts || []).map((post) => [post.slug, post]));
+        const map = new Map(results.flatMap((data) => data.posts || []).map((post) => [post.slug, post]));
         setPosts(slugs.map((slug) => map.get(slug)).filter(Boolean));
       })
       .catch(() => {

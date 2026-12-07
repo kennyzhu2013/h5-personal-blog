@@ -60,8 +60,6 @@ export function getDb() {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS idx_posts_published_created
-      ON posts (published, created_at DESC);
   `);
   migrate(db);
   getDb.isNew = isNew;
@@ -208,6 +206,31 @@ function migrate(database) {
   }
   migrateTo3(database);
   migrateTo4(database);
+  migrateTo5(database);
+}
+
+// updated_at is what readers see ("最近更新"); edited_at tracks any admin change,
+// including draft saves that must not reorder the public feed.
+function migrateTo5(database) {
+  const version = Number(database.pragma("user_version", { simple: true }) || 0);
+  if (version >= 5) return;
+  const tx = database.transaction(() => {
+    addColumn(database, "posts", "edited_at TEXT");
+    database.exec(`
+      UPDATE posts SET edited_at = updated_at WHERE edited_at IS NULL;
+      DROP INDEX IF EXISTS idx_posts_published_created;
+      CREATE INDEX IF NOT EXISTS idx_posts_published_created_id
+        ON posts (published, created_at DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_posts_published_updated
+        ON posts (published, updated_at DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_posts_category_created
+        ON posts (published, category_id, created_at DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_posts_category_updated
+        ON posts (published, category_id, updated_at DESC, id DESC);
+    `);
+    database.pragma("user_version = 5");
+  });
+  tx();
 }
 
 function readStoredHtml(revisionId) {
@@ -580,6 +603,7 @@ export function adminPost(row, { liveAssets = [], draftAssets = [] } = {}) {
     liveUrl: row.published ? `/media/articles/${row.slug}/live/` : null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    editedAt: row.edited_at || row.updated_at,
     live,
     draft,
   };

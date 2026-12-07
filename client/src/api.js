@@ -24,7 +24,8 @@ async function request(url, options = {}) {
 }
 
 function withPage(params, options) {
-  if (options.page) params.set("page", String(options.page));
+  if (options.cursor) params.set("cursor", options.cursor);
+  else if (options.page) params.set("page", String(options.page));
   if (options.sort && options.sort !== "published") params.set("sort", options.sort);
   return params;
 }
@@ -55,7 +56,7 @@ export const api = {
   search: (q, opts = {}) => {
     const params = new URLSearchParams();
     params.set("q", q);
-    if (opts.page) params.set("page", String(opts.page));
+    withPage(params, { cursor: opts.cursor, page: opts.page });
     return request(`/api/search?${params.toString()}`);
   },
   post: (slug) => request(`/api/posts/${encodeURIComponent(slug)}`),
@@ -76,6 +77,7 @@ export const api = {
   renameCategory: (id, name) => request(`/api/admin/categories/${id}`, { method: "PATCH", body: JSON.stringify({ name }) }),
   deleteCategory: (id) => request(`/api/admin/categories/${id}`, { method: "DELETE" }),
   reorderCategories: (ids) => request("/api/admin/categories/order", { method: "PUT", body: JSON.stringify({ ids }) }),
+  reindexSearch: () => request("/api/admin/search/reindex", { method: "POST", body: JSON.stringify({}) }),
 };
 
 export function formatReadingTime(minutes) {

@@ -42,6 +42,7 @@ const RESIZE_SCRIPT = `
     if (nextMode === mode && (nextMode === "viewport" || Math.abs(height - sent) < 2)) return;
     mode = nextMode;
     sent = height;
+    document.documentElement.setAttribute("data-layout", nextMode);
     window.parent.postMessage({ type: "article-height", height: height, mode: nextMode }, "*");
   }
   function measure() {
@@ -208,16 +209,46 @@ const BASE_STYLE = `
     word-break: break-word;
     -webkit-font-smoothing: antialiased;
   }
-  html[data-theme="dark"] { color-scheme: dark; }
-  html[data-theme="dark"] body { color: #f3ece3; }
+  html[data-theme="dark"][data-dark="auto"] { color-scheme: dark; }
+  html[data-theme="dark"][data-dark="auto"] body { color: #f3ece3; }
   html[data-theme="light"] body { color: #1f1a14; }
+  html[data-theme="dark"][data-dark="paper"] { background: #f7f2ea; }
+  html[data-theme="dark"][data-dark="paper"] body { color: #1f1a14; }
+  html[data-theme="dark"][data-dark="paper"][data-layout="document"] body { padding: 16px 18px; }
   img, video, audio, iframe { max-width: 100%; }
   img, video { height: auto; }
   a { color: #c2502a; }
-  html[data-theme="dark"] a { color: #ffb199; }
+  html[data-theme="dark"][data-dark="auto"] a { color: #ffb199; }
   html[data-theme="light"] a { color: #c2502a; }
   figure { margin: 0; }
 `.trim();
+
+const COLOR_DECL = /(^|[\s;{])(color|background(-color|-image)?)\s*:/i;
+const COLOR_ATTRS = "[bgcolor], [color], font[color], body[text]";
+
+/**
+ * Decide how an article is shown when the reader picks dark mode.
+ * "auto": we recolor the text (safe when the article sets no colors itself).
+ * "paper": the article keeps its light look on a light sheet, so author colors
+ * like white boxes without a text color never end up as light-on-white.
+ * Authors can opt in or out with <meta name="color-scheme" content="light dark"> / "light".
+ */
+function darkModeFor($, styleChunks, linkTags) {
+  const meta = String($('meta[name="color-scheme"]').attr("content") || "").toLowerCase();
+  if (meta) return /\bdark\b/.test(meta) ? "auto" : "paper";
+  if (linkTags.length) return "paper";
+  if (styleChunks.some((css) => COLOR_DECL.test(css))) return "paper";
+  let inline = false;
+  $("[style]").each((_, el) => {
+    if (COLOR_DECL.test(String($(el).attr("style") || ""))) {
+      inline = true;
+      return false;
+    }
+    return undefined;
+  });
+  if (inline || $(COLOR_ATTRS).length) return "paper";
+  return "auto";
+}
 
 function isAllowedUrl(value) {
   if (value == null) return false;
@@ -401,8 +432,9 @@ export function buildArticleDocument(raw, { title = "", theme = "" } = {}) {
 
   const safeTitle = String(title || "").replace(/[<>]/g, "");
   const themeAttr = theme === "dark" || theme === "light" ? ` data-theme="${theme}"` : "";
+  const darkAttr = ` data-dark="${darkModeFor($, styleChunks, linkTags)}"`;
   const documentHtml = `<!DOCTYPE html>
-<html lang="zh-CN"${themeAttr}>
+<html lang="zh-CN"${themeAttr}${darkAttr}>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />

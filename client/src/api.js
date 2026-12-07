@@ -56,6 +56,7 @@ export const api = {
   search: (q, opts = {}) => {
     const params = new URLSearchParams();
     params.set("q", q);
+    if (opts.order && opts.order !== "relevance") params.set("order", opts.order);
     withPage(params, { cursor: opts.cursor, page: opts.page });
     return request(`/api/search?${params.toString()}`);
   },

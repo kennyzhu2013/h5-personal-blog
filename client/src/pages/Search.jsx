@@ -6,6 +6,12 @@ import LoadMore from "../components/LoadMore.jsx";
 import ThemeToggle from "../components/ThemeToggle.jsx";
 import { useFavorites } from "../hooks/useFavorites.js";
 import usePagedList from "../hooks/usePagedList.js";
+import FeedSort from "../components/FeedSort.jsx";
+
+const SEARCH_ORDERS = [
+  { value: "relevance", label: "最相关" },
+  { value: "latest", label: "最新" },
+];
 
 export default function Search() {
   const { has, toggle } = useFavorites();
@@ -17,10 +23,11 @@ export default function Search() {
     return () => clearTimeout(timer);
   }, [query]);
 
-  const loadPage = useCallback((pageInfo) => api.search(debounced, pageInfo), [debounced]);
-  const { posts, loading, loadingMore, error, hasMore, loadMore } = usePagedList(
+  const [order, setOrder] = useState("relevance");
+  const loadPage = useCallback((pageInfo) => api.search(debounced, { ...pageInfo, order }), [debounced, order]);
+  const { posts, loading, loadingMore, error, hasMore, total, loadMore } = usePagedList(
     loadPage,
-    [debounced],
+    [debounced, order],
     { enabled: Boolean(debounced) }
   );
 
@@ -60,6 +67,10 @@ export default function Search() {
           </EmptyState>
         ) : (
           <>
+            <div className="feed-toolbar">
+              <span className="search-count">找到 {total} 篇</span>
+              <FeedSort value={order} onChange={setOrder} options={SEARCH_ORDERS} label="搜索结果排序" />
+            </div>
             <div className="feed">
               {posts.map((post) => (
                 <PostCard

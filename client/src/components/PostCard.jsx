@@ -22,7 +22,7 @@ export default function PostCard({ post, favorited, onToggleFavorite }) {
       <Link to={`/post/${post.slug}`} className="post-cover-link">
         <div className={post.coverUrl ? "post-cover" : "post-cover placeholder"}>
           {post.coverUrl ? (
-            <img src={post.coverUrl} alt="" />
+            <img src={post.coverUrl} alt="" loading="lazy" decoding="async" />
           ) : (
             <span>{(post.title || "记").slice(0, 1)}</span>
           )}

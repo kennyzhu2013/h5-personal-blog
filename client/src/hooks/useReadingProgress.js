@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 
+const PREFIX = "h5-blog-progress:";
+const MAX_SAVED = 50;
+
 function keyFor(slug) {
-  return `h5-blog-progress:${slug}`;
+  return `${PREFIX}${slug}`;
 }
 
 function readRatio(slug) {
@@ -15,9 +18,28 @@ function readRatio(slug) {
   return null;
 }
 
+function pruneProgress() {
+  const entries = [];
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const key = localStorage.key(i);
+    if (!key || !key.startsWith(PREFIX)) continue;
+    let at = 0;
+    try {
+      at = Number(JSON.parse(localStorage.getItem(key) || "null")?.at) || 0;
+    } catch {
+      // Unreadable entries sort first and are dropped.
+    }
+    entries.push({ key, at });
+  }
+  if (entries.length <= MAX_SAVED) return;
+  entries.sort((a, b) => a.at - b.at);
+  entries.slice(0, entries.length - MAX_SAVED).forEach(({ key }) => localStorage.removeItem(key));
+}
+
 function writeRatio(slug, ratio) {
   try {
     localStorage.setItem(keyFor(slug), JSON.stringify({ ratio, at: Date.now() }));
+    pruneProgress();
   } catch {
     // Ignore quota and private-mode failures.
   }

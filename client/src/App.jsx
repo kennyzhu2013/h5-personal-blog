@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Link, Outlet, Route, Routes } from "react-router-dom";
 import TabBar from "./components/TabBar.jsx";
 import Home from "./pages/Home.jsx";
@@ -6,8 +7,10 @@ import Search from "./pages/Search.jsx";
 import Favorites from "./pages/Favorites.jsx";
 import PostDetail from "./pages/PostDetail.jsx";
 import Tag from "./pages/Tag.jsx";
-import Admin from "./pages/admin/Admin.jsx";
 import EmptyState from "./components/EmptyState.jsx";
+
+// Readers never need the admin editor; keep it out of the main bundle.
+const Admin = lazy(() => import("./pages/admin/Admin.jsx"));
 
 function ReaderLayout() {
   return (
@@ -36,6 +39,19 @@ function NotFound() {
   );
 }
 
+function AdminLoading() {
+  return (
+    <div className="app-root">
+      <div className="app-frame wide">
+        <main className="page">
+          <div className="sk-line" style={{ width: "40%" }} />
+          <div className="sk-line" />
+        </main>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   return (
     <Routes>
@@ -48,7 +64,14 @@ export default function App() {
       </Route>
       <Route path="/post/:slug/preview" element={<PostDetail preview />} />
       <Route path="/post/:slug" element={<PostDetail />} />
-      <Route path="/admin" element={<Admin />} />
+      <Route
+        path="/admin"
+        element={(
+          <Suspense fallback={<AdminLoading />}>
+            <Admin />
+          </Suspense>
+        )}
+      />
       <Route path="*" element={<NotFound />} />
     </Routes>
   );

@@ -11,7 +11,8 @@
     "build": "vite build --config client/vite.config.js",
     "start": "npm run build && node server/index.js",
     "start:server": "node server/index.js",
-    "seed": "node server/seed.js"
+    "seed": "node server/seed.js",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=18"

@@ -13,7 +13,10 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(__dirname, "..");
-export const DATA_DIR = path.join(ROOT, "data");
+// Read from the process environment only (db.js loads before dotenv); used by tests.
+export const DATA_DIR = process.env.BLOG_DATA_DIR
+  ? path.resolve(process.env.BLOG_DATA_DIR)
+  : path.join(ROOT, "data");
 export const POSTS_DIR = path.join(DATA_DIR, "posts");
 export const COVERS_DIR = path.join(DATA_DIR, "covers");
 export const REVISIONS_DIR = path.join(DATA_DIR, "revisions");

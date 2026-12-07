@@ -443,6 +443,7 @@ img { max-width: 100%; display: block; }
 .article-wrap {
   padding: 0 18px 40px;
 }
+
 .article-wrap.is-app {
   flex: 1 1 auto;
   min-height: 0;

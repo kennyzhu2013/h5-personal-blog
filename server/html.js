@@ -212,8 +212,19 @@ const BASE_STYLE = `
   html[data-theme="dark"][data-dark="auto"] { color-scheme: dark; }
   html[data-theme="dark"][data-dark="auto"] body { color: #f3ece3; }
   html[data-theme="light"] body { color: #1f1a14; }
-  html[data-theme="dark"][data-dark="paper"] { background: #f7f2ea; }
-  html[data-theme="dark"][data-dark="paper"] body { color: #1f1a14; }
+  /* The root keeps the parent's dark color-scheme: a mismatch makes the browser paint an
+     opaque white backdrop behind the iframe. A non-none root background-image stops body's
+     background from propagating to the canvas, so the sheet only covers the article. */
+  html[data-theme="dark"][data-dark="paper"] {
+    color-scheme: dark;
+    background-image: linear-gradient(transparent, transparent);
+  }
+  html[data-theme="dark"][data-dark="paper"] body {
+    color-scheme: light;
+    background: #f7f2ea;
+    color: #1f1a14;
+    border-radius: 12px;
+  }
   html[data-theme="dark"][data-dark="paper"][data-layout="document"] body { padding: 16px 18px; }
   img, video, audio, iframe { max-width: 100%; }
   img, video { height: auto; }

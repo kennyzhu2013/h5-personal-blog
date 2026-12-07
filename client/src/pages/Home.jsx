@@ -15,7 +15,7 @@ export default function Home() {
   const { siteName, categories } = useConfig();
   const { has, toggle } = useFavorites();
   const [sort, setSort] = useFeedSort();
-  const loadPage = useCallback((page) => api.posts({ sort, page }), [sort]);
+  const loadPage = useCallback((pageInfo) => api.posts({ sort, ...pageInfo }), [sort]);
   const { posts, loading, loadingMore, error, hasMore, loadMore } = usePagedList(loadPage, [sort]);
 
   const today = new Date();

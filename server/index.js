@@ -209,11 +209,14 @@ function parseFeedSort(value) {
   return String(value || "").trim() === "updated" ? "updated" : "published";
 }
 
+// Timestamps are stored as ISO-8601 UTC strings, so they sort correctly as text
+// and the (published, <column>) indexes can serve these ORDER BY clauses.
+function sortColumn(sort) {
+  return parseFeedSort(sort) === "updated" ? "posts.updated_at" : "posts.created_at";
+}
+
 function feedOrderSql(sort) {
-  if (parseFeedSort(sort) === "updated") {
-    return "ORDER BY datetime(posts.updated_at) DESC, posts.id DESC";
-  }
-  return "ORDER BY datetime(posts.created_at) DESC, posts.id DESC";
+  return `ORDER BY ${sortColumn(sort)} DESC, posts.id DESC`;
 }
 
 const DEFAULT_PAGE_SIZE = 8;
@@ -227,14 +230,45 @@ function pageParams(query) {
   return { page, limit, offset: (page - 1) * limit };
 }
 
-function pageResult({ posts, total, page, limit, extra = {} }) {
+function encodeCursor(sort, row) {
+  const value = parseFeedSort(sort) === "updated" ? row.updated_at : row.created_at;
+  return Buffer.from(JSON.stringify({ s: parseFeedSort(sort), v: value, id: row.id }), "utf8").toString("base64url");
+}
+
+function decodeCursor(raw, sort) {
+  if (!raw) return null;
+  try {
+    const data = JSON.parse(Buffer.from(String(raw), "base64url").toString("utf8"));
+    if (data?.s !== parseFeedSort(sort) || typeof data.v !== "string" || !Number.isInteger(data.id)) return null;
+    return { value: data.v, id: data.id };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Keyset pagination: rows after `cursor` in (column DESC, id DESC) order.
+ * Unlike OFFSET, new or re-sorted posts between requests cannot cause
+ * duplicates or gaps in "load more".
+ */
+function keysetClause(sort, cursor) {
+  if (!cursor) return { sql: "", params: [] };
+  const col = sortColumn(sort);
+  return {
+    sql: ` AND (${col} < ? OR (${col} = ? AND posts.id < ?))`,
+    params: [cursor.value, cursor.value, cursor.id],
+  };
+}
+
+function pageResult({ posts, total, page, limit, hasMore, nextCursor = null, extra = {} }) {
   return {
     ...extra,
     posts,
     page,
     limit,
     total,
-    hasMore: page * limit < total,
+    hasMore: hasMore ?? page * limit < total,
+    nextCursor,
   };
 }
 
@@ -270,17 +304,35 @@ function reindexPublishedInCategory(categoryId) {
   for (const row of rows) indexPublishedRow(row);
 }
 
+function rebuildSearchIndex() {
+  const db = getDb();
+  return db.transaction(() => {
+    db.prepare("DELETE FROM posts_fts").run();
+    const rows = db.prepare("SELECT * FROM posts WHERE published = 1").all();
+    for (const row of rows) indexPublishedRow(row);
+    return { indexed: rows.length };
+  })();
+}
+
 function listPublished({ whereSql, params, sort, pageQuery }) {
   const { page, limit, offset } = pageParams(pageQuery);
+  const cursor = decodeCursor(pageQuery?.cursor, sort);
   const total = getDb().prepare(`SELECT COUNT(*) AS n FROM posts WHERE ${whereSql}`).get(...params).n;
+  const keyset = keysetClause(sort, cursor);
+  // Without a cursor, page > 1 still falls back to OFFSET for old clients.
+  const skip = cursor ? 0 : offset;
   const rows = getDb()
-    .prepare(`${POST_SELECT} WHERE ${whereSql} ${feedOrderSql(sort)} LIMIT ? OFFSET ?`)
-    .all(...params, limit, offset);
+    .prepare(`${POST_SELECT} WHERE ${whereSql}${keyset.sql} ${feedOrderSql(sort)} LIMIT ? OFFSET ?`)
+    .all(...params, ...keyset.params, limit + 1, skip);
+  const hasMore = rows.length > limit;
+  const pageRows = rows.slice(0, limit);
   return pageResult({
-    posts: rows.map((row) => publicPost(row)).filter(Boolean),
+    posts: pageRows.map((row) => publicPost(row)).filter(Boolean),
     total,
     page,
     limit,
+    hasMore,
+    nextCursor: hasMore ? encodeCursor(sort, pageRows[pageRows.length - 1]) : null,
     extra: { sort: parseFeedSort(sort) },
   });
 }
@@ -290,19 +342,13 @@ function neighborPost(row, direction) {
   const sql = newer
     ? `${POST_SELECT}
         WHERE posts.published = 1
-          AND (
-            datetime(posts.created_at) > datetime(@created)
-            OR (datetime(posts.created_at) = datetime(@created) AND posts.id > @id)
-          )
-        ORDER BY datetime(posts.created_at) ASC, posts.id ASC
+          AND (posts.created_at > @created OR (posts.created_at = @created AND posts.id > @id))
+        ORDER BY posts.created_at ASC, posts.id ASC
         LIMIT 1`
     : `${POST_SELECT}
         WHERE posts.published = 1
-          AND (
-            datetime(posts.created_at) < datetime(@created)
-            OR (datetime(posts.created_at) = datetime(@created) AND posts.id < @id)
-          )
-        ORDER BY datetime(posts.created_at) DESC, posts.id DESC
+          AND (posts.created_at < @created OR (posts.created_at = @created AND posts.id < @id))
+        ORDER BY posts.created_at DESC, posts.id DESC
         LIMIT 1`;
   const found = getDb().prepare(sql).get({ created: row.created_at, id: row.id });
   if (!found) return null;
@@ -613,9 +659,11 @@ function syncLiveFieldsFromDraft(postId) {
     ? getDb().prepare("SELECT * FROM post_revisions WHERE id = ?").get(post.draft_revision_id)
     : null;
   if (!post || !draft) return;
+  const now = nowIso();
   getDb().prepare(`
     UPDATE posts SET
-      title = ?, summary = ?, tags = ?, cover_file = ?, search_text = ?, category_id = ?, is_game = ?, updated_at = ?
+      title = ?, summary = ?, tags = ?, cover_file = ?, search_text = ?, category_id = ?, is_game = ?,
+      updated_at = ?, edited_at = ?
     WHERE id = ?
   `).run(
     draft.title,
@@ -625,9 +673,14 @@ function syncLiveFieldsFromDraft(postId) {
     draft.search_text,
     draft.category_id,
     Number(draft.is_game || 0) ? 1 : 0,
-    nowIso(),
+    now,
+    now,
     postId
   );
+}
+
+function touchEdited(postId) {
+  getDb().prepare("UPDATE posts SET edited_at = ? WHERE id = ?").run(nowIso(), postId);
 }
 
 function publishPost(postId) {
@@ -640,40 +693,48 @@ function publishPost(postId) {
   if (!draftHtml) throw new Error("草稿还没有正文，请先上传 HTML");
   const minutes = readingMinutesFromHtml(draftHtml, Number(draft.is_game) === 1);
   const oldPublished = post.published_revision_id;
-  getDb().prepare(`
-    UPDATE posts SET
-      published = 1,
-      published_revision_id = ?,
-      draft_revision_id = ?,
-      title = ?,
-      summary = ?,
-      tags = ?,
-      cover_file = ?,
-      search_text = ?,
-      category_id = ?,
-      is_game = ?,
-      reading_minutes = ?,
-      updated_at = ?
-    WHERE id = ?
-  `).run(
-    draft.id,
-    draft.id,
-    draft.title,
-    draft.summary,
-    draft.tags,
-    draft.cover_file,
-    draft.search_text,
-    draft.category_id,
-    Number(draft.is_game || 0) ? 1 : 0,
-    minutes,
-    nowIso(),
-    postId
-  );
-  if (oldPublished && oldPublished !== draft.id) {
-    removeRevisionDir(oldPublished);
-    getDb().prepare("DELETE FROM post_revisions WHERE id = ?").run(oldPublished);
-  }
-  indexPublishedRow(getDb().prepare("SELECT * FROM posts WHERE id = ?").get(postId));
+  const now = nowIso();
+  // Re-publishing an unchanged revision (e.g. after unpublish) is not an update for readers.
+  const contentChanged = !oldPublished || oldPublished !== draft.id;
+  const db = getDb();
+  db.transaction(() => {
+    db.prepare(`
+      UPDATE posts SET
+        published = 1,
+        published_revision_id = ?,
+        draft_revision_id = ?,
+        title = ?,
+        summary = ?,
+        tags = ?,
+        cover_file = ?,
+        search_text = ?,
+        category_id = ?,
+        is_game = ?,
+        reading_minutes = ?,
+        updated_at = ?,
+        edited_at = ?
+      WHERE id = ?
+    `).run(
+      draft.id,
+      draft.id,
+      draft.title,
+      draft.summary,
+      draft.tags,
+      draft.cover_file,
+      draft.search_text,
+      draft.category_id,
+      Number(draft.is_game || 0) ? 1 : 0,
+      minutes,
+      contentChanged ? now : post.updated_at,
+      now,
+      postId
+    );
+    if (oldPublished && oldPublished !== draft.id) {
+      db.prepare("DELETE FROM post_revisions WHERE id = ?").run(oldPublished);
+    }
+    indexPublishedRow(db.prepare("SELECT * FROM posts WHERE id = ?").get(postId));
+  })();
+  if (oldPublished && oldPublished !== draft.id) removeRevisionDir(oldPublished);
   const leftover = getDb().prepare("SELECT cover_file FROM post_revisions WHERE post_id = ?").all(postId);
   unusedCover(post.cover_file, postId);
   for (const row of leftover) unusedCover(row.cover_file);
@@ -853,21 +914,33 @@ app.get("/api/search", (req, res) => {
         JOIN posts ON posts.id = posts_fts.rowid
        WHERE posts.published = 1 AND posts_fts MATCH ?
     `).get(match).n;
+    const cursor = decodeCursor(req.query.cursor, "published");
+    const keyset = keysetClause("published", cursor);
     const ids = getDb().prepare(`
-      SELECT posts.id
+      SELECT posts.id, posts.created_at, posts.updated_at
         FROM posts_fts
         JOIN posts ON posts.id = posts_fts.rowid
-       WHERE posts.published = 1 AND posts_fts MATCH ?
-       ORDER BY datetime(posts.created_at) DESC, posts.id DESC
+       WHERE posts.published = 1 AND posts_fts MATCH ?${keyset.sql}
+       ORDER BY posts.created_at DESC, posts.id DESC
        LIMIT ? OFFSET ?
-    `).all(match, limit, offset);
-    const posts = ids.map(({ id }) => {
+    `).all(match, ...keyset.params, limit + 1, cursor ? 0 : offset);
+    const hasMore = ids.length > limit;
+    const pageIds = ids.slice(0, limit);
+    const posts = pageIds.map(({ id }) => {
       const row = getPostById(id);
       const post = publicPost(row);
       if (!post) return null;
       return { ...post, snippet: buildSnippet(row.search_text, q) };
     }).filter(Boolean);
-    res.json(pageResult({ posts, total, page, limit, extra: { query: q } }));
+    res.json(pageResult({
+      posts,
+      total,
+      page,
+      limit,
+      hasMore,
+      nextCursor: hasMore ? encodeCursor("published", pageIds[pageIds.length - 1]) : null,
+      extra: { query: q },
+    }));
   } catch (err) {
     console.error(err);
     res.status(400).json({ error: "搜索词无法解析" });
@@ -950,8 +1023,11 @@ app.put("/api/admin/categories/order", requireAdmin, (req, res) => {
 
 app.patch("/api/admin/categories/:id", requireAdmin, (req, res) => {
   try {
-    const updated = renameCategory(Number(req.params.id), req.body?.name);
-    reindexPublishedInCategory(updated.id);
+    const updated = getDb().transaction(() => {
+      const category = renameCategory(Number(req.params.id), req.body?.name);
+      reindexPublishedInCategory(category.id);
+      return category;
+    })();
     res.json({ category: updated, categories: listAdminCategories() });
   } catch (err) {
     res.status(err.status || 400).json({ error: err.message || "改名失败" });
@@ -967,11 +1043,20 @@ app.delete("/api/admin/categories/:id", requireAdmin, (req, res) => {
   }
 });
 
+app.post("/api/admin/search/reindex", requireAdmin, (_req, res) => {
+  try {
+    res.json(rebuildSearchIndex());
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "重建索引失败" });
+  }
+});
+
 // ---------- admin posts ----------
 
 app.get("/api/admin/posts", requireAdmin, (_req, res) => {
   const rows = getDb()
-    .prepare(`${POST_SELECT} ORDER BY datetime(posts.created_at) DESC, posts.id DESC`)
+    .prepare(`${POST_SELECT} ORDER BY posts.created_at DESC, posts.id DESC`)
     .all();
   res.json({ posts: rows.map((row) => toAdmin(row)), categories: listAdminCategories() });
 });
@@ -989,6 +1074,8 @@ app.get("/api/admin/posts/:id", requireAdmin, (req, res) => {
 });
 
 app.post("/api/admin/posts", requireAdmin, formUpload, async (req, res) => {
+  let postId = null;
+  let draftSaved = false;
   try {
     const title = String(req.body?.title ?? "").trim();
     const summary = String(req.body?.summary ?? "").trim().slice(0, 400);
@@ -1023,7 +1110,7 @@ app.post("/api/admin/posts", requireAdmin, formUpload, async (req, res) => {
       newPreviewToken(),
       isGame
     );
-    const postId = info.lastInsertRowid;
+    postId = info.lastInsertRowid;
     const revInfo = db.prepare(`
       INSERT INTO post_revisions
         (post_id, title, summary, tags, category_id, cover_file, search_text, created_at, is_game)
@@ -1045,6 +1132,7 @@ app.post("/api/admin/posts", requireAdmin, formUpload, async (req, res) => {
       isGame,
     });
     syncLiveFieldsFromDraft(postId);
+    draftSaved = true;
 
     if (intent === "publish") {
       publishPost(postId);
@@ -1057,6 +1145,7 @@ app.post("/api/admin/posts", requireAdmin, formUpload, async (req, res) => {
     });
   } catch (err) {
     cleanupReq(req);
+    if (postId && !draftSaved) discardPost(postId);
     return res.status(400).json({ error: err.message || "保存失败" });
   }
 });
@@ -1107,10 +1196,7 @@ app.patch("/api/admin/posts/:id", requireAdmin, formUpload, async (req, res) => 
     if (!fresh.published) {
       syncLiveFieldsFromDraft(row.id);
     } else {
-      getDb().prepare("UPDATE posts SET updated_at = ? WHERE id = ?").run(nowIso(), row.id);
-    }
-    if (coverName && updated.cover_file !== row.cover_file) {
-      // keep old cover if still referenced by live revision
+      touchEdited(row.id);
     }
     cleanupReq(req);
     const intent = String(req.body?.intent || "draft");
@@ -1138,22 +1224,34 @@ app.post("/api/admin/posts/:id/publish", requireAdmin, (req, res) => {
 app.post("/api/admin/posts/:id/unpublish", requireAdmin, (req, res) => {
   const row = getPostById(Number(req.params.id));
   if (!row) return res.status(404).json({ error: "文章不存在" });
-  getDb().prepare("UPDATE posts SET published = 0, updated_at = ? WHERE id = ?").run(nowIso(), row.id);
-  removePostSearch(getDb(), row.id);
+  const db = getDb();
+  db.transaction(() => {
+    db.prepare("UPDATE posts SET published = 0, edited_at = ? WHERE id = ?").run(nowIso(), row.id);
+    removePostSearch(db, row.id);
+  })();
   res.json({ post: toAdmin(getPostById(row.id)) });
 });
 
-app.delete("/api/admin/posts/:id", requireAdmin, (req, res) => {
-  const row = getDb().prepare("SELECT * FROM posts WHERE id = ?").get(Number(req.params.id));
-  if (!row) return res.status(404).json({ error: "文章不存在" });
-  const revs = getDb().prepare("SELECT id, cover_file FROM post_revisions WHERE post_id = ?").all(row.id);
-  removePostSearch(getDb(), row.id);
-  getDb().prepare("DELETE FROM posts WHERE id = ?").run(row.id);
+function discardPost(postId) {
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM posts WHERE id = ?").get(postId);
+  if (!row) return false;
+  const revs = db.prepare("SELECT id, cover_file FROM post_revisions WHERE post_id = ?").all(row.id);
+  db.transaction(() => {
+    removePostSearch(db, row.id);
+    db.prepare("DELETE FROM post_revisions WHERE post_id = ?").run(row.id);
+    db.prepare("DELETE FROM posts WHERE id = ?").run(row.id);
+  })();
   for (const rev of revs) {
     removeRevisionDir(rev.id);
     unusedCover(rev.cover_file);
   }
   unusedCover(row.cover_file);
+  return true;
+}
+
+app.delete("/api/admin/posts/:id", requireAdmin, (req, res) => {
+  if (!discardPost(Number(req.params.id))) return res.status(404).json({ error: "文章不存在" });
   res.json({ ok: true });
 });
 

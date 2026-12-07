@@ -17,7 +17,7 @@ export default function Search() {
     return () => clearTimeout(timer);
   }, [query]);
 
-  const loadPage = useCallback((page) => api.search(debounced, { page }), [debounced]);
+  const loadPage = useCallback((pageInfo) => api.search(debounced, pageInfo), [debounced]);
   const { posts, loading, loadingMore, error, hasMore, loadMore } = usePagedList(
     loadPage,
     [debounced],

@@ -35,6 +35,7 @@ const ArticleFrame = forwardRef(function ArticleFrame({ src, title = "文章正�
   const onOutlineRef = useRef(onOutline);
   const modeRef = useRef("document");
   const growTick = useRef({ count: 0, at: 0 });
+  const previousHeight = useRef(-1);
   const [height, setHeight] = useState(360);
   const [mode, setMode] = useState("document");
 
@@ -59,6 +60,7 @@ const ArticleFrame = forwardRef(function ArticleFrame({ src, title = "文章正�
     setMode("document");
     modeRef.current = "document";
     growTick.current = { count: 0, at: 0 };
+    previousHeight.current = -1;
     onModeRef.current?.(false);
     onOutlineRef.current?.([]);
     const onMessage = (event) => {
@@ -106,7 +108,11 @@ const ArticleFrame = forwardRef(function ArticleFrame({ src, title = "文章正�
         }
         return;
       }
+      // A report matching the height we applied before the current one is a stale echo
+      // from the old viewport; acting on it makes the frame ping-pong and grow.
+      if (Math.abs(data.height - previousHeight.current) <= 4) return;
       const next = Math.max(200, Math.min(Math.ceil(data.height) + 12, 24000));
+      previousHeight.current = iframeHeight;
       setHeight(next);
     };
     window.addEventListener("message", onMessage);

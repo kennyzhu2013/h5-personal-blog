@@ -52,11 +52,13 @@ const RESIZE_SCRIPT = `
     }
     var body = document.body;
     var el = document.documentElement;
+    // Only content-based sizes: documentElement.scrollHeight is never smaller than the
+    // iframe viewport, and the viewport resizes asynchronously, so it would echo the old
+    // frame height back to the parent and make the frame grow on every round trip.
     var height = Math.ceil(Math.max(
       body ? body.scrollHeight : 0,
       body ? body.offsetHeight : 0,
-      el ? el.scrollHeight : 0,
-      el ? el.offsetHeight : 0,
+      el ? el.getBoundingClientRect().height : 0,
       body ? body.getBoundingClientRect().height : 0
     ));
     if (height < 1) height = 240;

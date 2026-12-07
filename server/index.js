@@ -31,7 +31,7 @@ import { buildArticleDocument, compactText, estimateReadingMinutes } from "./htm
 import {
   buildMatchQuery,
   buildSnippet,
-  readingMinutesFromHtml,
+  SEARCH_RANK_SQL,
   removePostSearch,
   upsertPostSearch,
 } from "./fts.js";
@@ -190,8 +190,9 @@ function makeSlug() {
   return `post-${day}-${suffix}`;
 }
 
-function searchTextOf({ title, summary, tags, categoryName, html }) {
-  return [title, summary, (tags || []).join(" "), categoryName || "", compactText(html || "")]
+function searchTextOf({ title, summary, tags, categoryName, html, bodyText }) {
+  const body = bodyText ?? compactText(html || "");
+  return [title, summary, (tags || []).join(" "), categoryName || "", body]
     .join(" ")
     .replace(/\s+/g, " ")
     .trim();
@@ -213,6 +214,10 @@ function parseFeedSort(value) {
 // and the (published, <column>) indexes can serve these ORDER BY clauses.
 function sortColumn(sort) {
   return parseFeedSort(sort) === "updated" ? "posts.updated_at" : "posts.created_at";
+}
+
+function parseSearchOrder(value) {
+  return String(value || "").trim() === "latest" ? "latest" : "relevance";
 }
 
 function feedOrderSql(sort) {
@@ -272,18 +277,19 @@ function pageResult({ posts, total, page, limit, hasMore, nextCursor = null, ext
   };
 }
 
-function indexPublishedRow(row) {
+function indexPublishedRow(row, { bodyText } = {}) {
   if (!row?.id || !row.published) return;
-  const html = row.published_revision_id ? (readRevisionHtml(row.published_revision_id) || "") : "";
+  const body = bodyText ?? compactText(
+    row.published_revision_id ? (readRevisionHtml(row.published_revision_id) || "") : ""
+  );
   const tags = parseTags(row.tags);
   const category = getCategoryById(row.category_id)?.name || "";
-  const body = compactText(html);
   const search = searchTextOf({
     title: row.title,
     summary: row.summary,
     tags,
     categoryName: category,
-    html,
+    bodyText: body,
   });
   getDb().prepare("UPDATE posts SET search_text = ? WHERE id = ?").run(search, row.id);
   if (row.published_revision_id) {
@@ -361,42 +367,24 @@ function neighborPost(row, direction) {
 
 function relatedPosts(row, limit = 4) {
   const tags = parseTags(row.tags);
-  let rows = [];
+  if (!tags.length && !row.category_id) return [];
   try {
-    if (tags.length) {
-      rows = getDb().prepare(`
-        ${POST_SELECT}
-        WHERE posts.published = 1
-          AND posts.id != ?
-          AND (
-            (? IS NOT NULL AND posts.category_id = ?)
-            OR EXISTS (
-              SELECT 1 FROM json_each(posts.tags) AS jt
-              WHERE jt.value IN (SELECT value FROM json_each(?))
-            )
-          )
-      `).all(row.id, row.category_id ?? null, row.category_id ?? null, JSON.stringify(tags));
-    } else if (row.category_id) {
-      rows = getDb().prepare(`
-        ${POST_SELECT}
-        WHERE posts.published = 1 AND posts.id != ? AND posts.category_id = ?
-      `).all(row.id, row.category_id);
-    }
+    const rows = getDb().prepare(`
+      SELECT * FROM (
+        SELECT base.*,
+               (CASE WHEN @category IS NOT NULL AND base.category_id = @category THEN 3 ELSE 0 END)
+               + 2 * (SELECT COUNT(*) FROM json_each(base.tags) AS jt
+                       WHERE jt.value IN (SELECT value FROM json_each(@tags))) AS related_score
+          FROM (${POST_SELECT} WHERE posts.published = 1 AND posts.id != @id) AS base
+      )
+      WHERE related_score > 0
+      ORDER BY related_score DESC, created_at DESC, id DESC
+      LIMIT @limit
+    `).all({ id: row.id, category: row.category_id ?? null, tags: JSON.stringify(tags), limit });
+    return rows.map((item) => publicPost(item)).filter(Boolean);
   } catch {
     return [];
   }
-  return rows
-    .map((item) => {
-      const itemTags = parseTags(item.tags);
-      const overlap = itemTags.filter((tag) => tags.includes(tag)).length;
-      const sameCategory = row.category_id && Number(item.category_id) === Number(row.category_id) ? 1 : 0;
-      return { item, score: sameCategory * 3 + overlap * 2 };
-    })
-    .filter((entry) => entry.score > 0)
-    .sort((a, b) => b.score - a.score || String(b.item.created_at).localeCompare(String(a.item.created_at)) || b.item.id - a.item.id)
-    .slice(0, limit)
-    .map((entry) => publicPost(entry.item))
-    .filter(Boolean);
 }
 
 function previewReading(post, row) {
@@ -478,11 +466,11 @@ function resolveCover({ file, assetRel, revisionId }) {
   return undefined;
 }
 
-function toAdmin(row, { withPreviewReading = false } = {}) {
+function toAdmin(row, { withPreviewReading = false, withAssets = true } = {}) {
   if (!row) return null;
   const post = adminPost(row, {
-    liveAssets: row.published_revision_id ? listAssets(row.published_revision_id) : [],
-    draftAssets: row.draft_revision_id ? listAssets(row.draft_revision_id) : [],
+    liveAssets: withAssets && row.published_revision_id ? listAssets(row.published_revision_id) : [],
+    draftAssets: withAssets && row.draft_revision_id ? listAssets(row.draft_revision_id) : [],
   });
   return withPreviewReading ? previewReading(post, row) : post;
 }
@@ -691,7 +679,8 @@ function publishPost(postId) {
   if (!draft) throw new Error("没有可发布的草稿");
   const draftHtml = readRevisionHtml(draft.id);
   if (!draftHtml) throw new Error("草稿还没有正文，请先上传 HTML");
-  const minutes = readingMinutesFromHtml(draftHtml, Number(draft.is_game) === 1);
+  const draftText = compactText(draftHtml);
+  const minutes = Number(draft.is_game) === 1 ? null : estimateReadingMinutes(draftText);
   const oldPublished = post.published_revision_id;
   const now = nowIso();
   // Re-publishing an unchanged revision (e.g. after unpublish) is not an update for readers.
@@ -732,7 +721,7 @@ function publishPost(postId) {
     if (oldPublished && oldPublished !== draft.id) {
       db.prepare("DELETE FROM post_revisions WHERE id = ?").run(oldPublished);
     }
-    indexPublishedRow(db.prepare("SELECT * FROM posts WHERE id = ?").get(postId));
+    indexPublishedRow(db.prepare("SELECT * FROM posts WHERE id = ?").get(postId), { bodyText: draftText });
   })();
   if (oldPublished && oldPublished !== draft.id) removeRevisionDir(oldPublished);
   const leftover = getDb().prepare("SELECT cover_file FROM post_revisions WHERE post_id = ?").all(postId);
@@ -907,6 +896,7 @@ app.get("/api/search", (req, res) => {
   if (!q) return res.json(pageResult({ posts: [], total: 0, page, limit, extra: { query: q } }));
   const match = buildMatchQuery(q);
   if (!match) return res.json(pageResult({ posts: [], total: 0, page, limit, extra: { query: q } }));
+  const order = parseSearchOrder(req.query.order);
   try {
     const total = getDb().prepare(`
       SELECT COUNT(*) AS n
@@ -914,20 +904,23 @@ app.get("/api/search", (req, res) => {
         JOIN posts ON posts.id = posts_fts.rowid
        WHERE posts.published = 1 AND posts_fts MATCH ?
     `).get(match).n;
-    const cursor = decodeCursor(req.query.cursor, "published");
+    // "latest" pages by keyset like the feeds. Relevance scores have no stable key,
+    // so that order pages by OFFSET; the client dedupes by slug.
+    const cursor = order === "latest" ? decodeCursor(req.query.cursor, "published") : null;
     const keyset = keysetClause("published", cursor);
-    const ids = getDb().prepare(`
-      SELECT posts.id, posts.created_at, posts.updated_at
-        FROM posts_fts
-        JOIN posts ON posts.id = posts_fts.rowid
+    const orderSql = order === "latest"
+      ? "ORDER BY posts.created_at DESC, posts.id DESC"
+      : `ORDER BY ${SEARCH_RANK_SQL} ASC, posts.created_at DESC, posts.id DESC`;
+    const rows = getDb().prepare(`
+      ${POST_SELECT}
+        JOIN posts_fts ON posts_fts.rowid = posts.id
        WHERE posts.published = 1 AND posts_fts MATCH ?${keyset.sql}
-       ORDER BY posts.created_at DESC, posts.id DESC
+       ${orderSql}
        LIMIT ? OFFSET ?
     `).all(match, ...keyset.params, limit + 1, cursor ? 0 : offset);
-    const hasMore = ids.length > limit;
-    const pageIds = ids.slice(0, limit);
-    const posts = pageIds.map(({ id }) => {
-      const row = getPostById(id);
+    const hasMore = rows.length > limit;
+    const pageRows = rows.slice(0, limit);
+    const posts = pageRows.map((row) => {
       const post = publicPost(row);
       if (!post) return null;
       return { ...post, snippet: buildSnippet(row.search_text, q) };
@@ -938,8 +931,8 @@ app.get("/api/search", (req, res) => {
       page,
       limit,
       hasMore,
-      nextCursor: hasMore ? encodeCursor("published", pageIds[pageIds.length - 1]) : null,
-      extra: { query: q },
+      nextCursor: hasMore && order === "latest" ? encodeCursor("published", pageRows[pageRows.length - 1]) : null,
+      extra: { query: q, order },
     }));
   } catch (err) {
     console.error(err);
@@ -1058,7 +1051,8 @@ app.get("/api/admin/posts", requireAdmin, (_req, res) => {
   const rows = getDb()
     .prepare(`${POST_SELECT} ORDER BY posts.created_at DESC, posts.id DESC`)
     .all();
-  res.json({ posts: rows.map((row) => toAdmin(row)), categories: listAdminCategories() });
+  // The list never shows attachments; the editor loads them via GET /api/admin/posts/:id.
+  res.json({ posts: rows.map((row) => toAdmin(row, { withAssets: false })), categories: listAdminCategories() });
 });
 
 app.get("/api/admin/posts/slug/:slug", requireAdmin, (req, res) => {

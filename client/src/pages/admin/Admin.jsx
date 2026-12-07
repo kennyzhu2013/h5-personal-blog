@@ -190,7 +190,17 @@ export default function Admin() {
     setMode("create");
   };
 
-  const startEdit = (post) => {
+  const startEdit = async (listed) => {
+    let post;
+    try {
+      setBusy(true);
+      post = (await api.adminPost(listed.id)).post;
+    } catch (err) {
+      setError(err.message || "无法打开这篇文章");
+      return;
+    } finally {
+      setBusy(false);
+    }
     setEditing(post);
     const next = fillFormFromPost(post);
     setForm(next);

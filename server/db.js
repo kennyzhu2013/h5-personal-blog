@@ -42,6 +42,15 @@ export function ensureDirs() {
 
 let db;
 
+export function closeDb() {
+  if (!db) return;
+  try {
+    db.close();
+  } finally {
+    db = undefined;
+  }
+}
+
 export function getDb() {
   if (db) return db;
   ensureDirs();

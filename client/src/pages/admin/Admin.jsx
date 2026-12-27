@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, formatDateTime, statusClass, statusLabel } from "../../api.js";
 import { useConfig } from "../../hooks/useConfig.js";
 import CategoryManager from "../../components/CategoryManager.jsx";
+import BackupRestore from "../../components/BackupRestore.jsx";
 import ThemeToggle from "../../components/ThemeToggle.jsx";
 
 const emptyForm = {
@@ -540,6 +541,20 @@ export default function Admin() {
                   onError={(message) => {
                     setError(message);
                     if (message) showToast(message, "error");
+                  }}
+                />
+                <BackupRestore
+                  onNotice={(message) => {
+                    setNotice(message);
+                    showToast(message);
+                  }}
+                  onError={(message) => {
+                    setError(message);
+                    if (message) showToast(message, "error");
+                  }}
+                  onRestored={async () => {
+                    setListFilter("all");
+                    await loadPosts();
                   }}
                 />
                 <section className="topic-admin">

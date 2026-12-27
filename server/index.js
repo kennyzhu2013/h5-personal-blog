@@ -38,6 +38,12 @@ import {
 import { safePasswordEqual, setSession, clearSession, isUnlocked, requireAdmin } from "./auth.js";
 import { seedIfNeeded } from "./seed.js";
 import {
+  MAX_BACKUP_UPLOAD,
+  backupFilename,
+  createBackupArchive,
+  restoreFromArchive,
+} from "./backup.js";
+import {
   MAX_FILE_SIZE,
   MAX_ZIP_SIZE,
   listAssets,
@@ -1043,6 +1049,72 @@ app.post("/api/admin/search/reindex", requireAdmin, (_req, res) => {
     console.error(err);
     res.status(500).json({ error: "重建索引失败" });
   }
+});
+
+const restoreUpload = multer({
+  dest: TMP_DIR,
+  limits: { fileSize: MAX_BACKUP_UPLOAD, files: 1, fields: 8 },
+  fileFilter(_req, file, cb) {
+    const ok =
+      /\.zip$/i.test(file.originalname || "") ||
+      /zip/.test(file.mimetype || "");
+    if (ok) return cb(null, true);
+    cb(new Error("请上传本博客导出的 zip 备份"));
+  },
+});
+
+app.get("/api/admin/backup", requireAdmin, async (_req, res) => {
+  const tmp = path.join(TMP_DIR, `download-${crypto.randomBytes(8).toString("hex")}.zip`);
+  try {
+    await createBackupArchive(tmp);
+    const filename = backupFilename();
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.setHeader("Cache-Control", "no-store");
+    const stream = fs.createReadStream(tmp);
+    stream.on("error", (err) => {
+      console.error(err);
+      if (!res.headersSent) res.status(500).json({ error: "备份失败" });
+      else res.destroy();
+    });
+    stream.on("close", () => {
+      fs.rmSync(tmp, { force: true });
+    });
+    stream.pipe(res);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    console.error(err);
+    if (!res.headersSent) res.status(500).json({ error: "备份失败" });
+  }
+});
+
+app.post("/api/admin/restore", requireAdmin, (req, res) => {
+  restoreUpload.single("backup")(req, res, async (err) => {
+    const uploaded = req.file?.path;
+    try {
+      if (err) {
+        const message = err instanceof multer.MulterError
+          ? err.code === "LIMIT_FILE_SIZE"
+            ? "备份文件过大，请控制在 200 MB 以内"
+            : "上传失败"
+          : err.message || "上传失败";
+        return res.status(400).json({ error: message });
+      }
+      if (String(req.body?.confirm || "") !== "restore") {
+        return res.status(400).json({ error: "请确认后再恢复备份" });
+      }
+      if (!uploaded) {
+        return res.status(400).json({ error: "请选择备份文件" });
+      }
+      const result = await restoreFromArchive(uploaded);
+      return res.json(result);
+    } catch (restoreErr) {
+      console.error(restoreErr);
+      return res.status(restoreErr.status || 400).json({ error: restoreErr.message || "恢复失败" });
+    } finally {
+      if (uploaded) fs.rmSync(uploaded, { force: true });
+    }
+  });
 });
 
 // ---------- admin posts ----------

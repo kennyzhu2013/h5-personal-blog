@@ -79,7 +79,29 @@ export const api = {
   deleteCategory: (id) => request(`/api/admin/categories/${id}`, { method: "DELETE" }),
   reorderCategories: (ids) => request("/api/admin/categories/order", { method: "PUT", body: JSON.stringify({ ids }) }),
   reindexSearch: () => request("/api/admin/search/reindex", { method: "POST", body: JSON.stringify({}) }),
+  restoreBackup: (formData) => request("/api/admin/restore", { method: "POST", body: formData }),
 };
+
+export async function downloadBackup() {
+  const res = await fetch("/api/admin/backup", {
+    credentials: "include",
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    let message = `备份失败（${res.status}）`;
+    try {
+      const data = await res.json();
+      if (data?.error) message = data.error;
+    } catch {
+      // keep the status message
+    }
+    throw new Error(message);
+  }
+  const blob = await res.blob();
+  const header = res.headers.get("content-disposition") || "";
+  const matched = header.match(/filename="([^"]+)"/);
+  return { blob, filename: matched?.[1] || "h5-blog-backup.zip" };
+}
 
 export function formatReadingTime(minutes) {
   const n = Number(minutes);

@@ -11,3 +11,4 @@ data/.initialized
 .DS_Store
 data/revisions/
 data/tmp/
+data/restore-safety/
